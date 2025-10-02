@@ -1,0 +1,11 @@
+[user]
+	name = menfem
+	email = connor.royes@me.com
+[init]
+	defaultBranch = main
+[pull]
+	rebase = true
+	rebase = true
+	rebase = false
+[core]
+	compression = 9

@@ -1,0 +1,2 @@
+# Ignore backup directories created by install script
+.dotfiles_backup_*
