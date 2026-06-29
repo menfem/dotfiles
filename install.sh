@@ -45,6 +45,18 @@ for file in $FILES; do
     ln -s "$DOTFILES_DIR/$file" "$HOME/$file"
 done
 
+# Executables in bin/ → ~/.local/bin (must be on PATH)
+if [ -d "$DOTFILES_DIR/bin" ]; then
+    mkdir -p "$HOME/.local/bin"
+    for exe in "$DOTFILES_DIR"/bin/*; do
+        [ -f "$exe" ] || continue
+        name=$(basename "$exe")
+        chmod +x "$exe"
+        ln -sf "$exe" "$HOME/.local/bin/$name"
+        echo "🔗 Linked bin/$name → ~/.local/bin/$name"
+    done
+fi
+
 echo ""
 echo "✅ Dotfiles installation complete!"
 echo "Backups stored in: $BACKUP_DIR"

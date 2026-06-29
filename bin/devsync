@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# ABOUTME: Sync the MenFem workspace repos (menfem, mf-trading, menfem-research) across laptops.
+# ABOUTME: `devsync pull` on arrival (ff-only), `devsync push` before leaving (confirm + checkpoint state repos), `devsync status` anytime.
+
+set -uo pipefail
+
+DEV="${MF_DEV_ROOT:-$HOME/dev}"
+REPOS=(menfem mf-trading menfem-research)
+
+# State repos accumulate output as a side effect of running skills (journal, dossiers,
+# state JSON) — a timestamped checkpoint commit is fine. Code repos are committed
+# deliberately (e.g. via /ship), so devsync never auto-commits them.
+is_state() { case "$1" in mf-trading|menfem-research) return 0;; *) return 1;; esac; }
+
+if [ -t 1 ]; then
+  bold=$'\033[1m'; red=$'\033[31m'; grn=$'\033[32m'; yel=$'\033[33m'; dim=$'\033[2m'; rst=$'\033[0m'
+else
+  bold=''; red=''; grn=''; yel=''; dim=''; rst=''
+fi
+
+has_repo()  { [ -d "$DEV/$1/.git" ]; }
+dirty_count() { git -C "$1" status --porcelain 2>/dev/null | grep -c . ; }
+# echoes "behind ahead" (or "- -" when there is no upstream)
+upstream_counts() { git -C "$1" rev-list --left-right --count '@{u}...HEAD' 2>/dev/null | awk '{print $1" "$2}' || echo "- -"; }
+
+do_status() {
+  printf "${bold}%-18s %-7s %-6s %-6s %s${rst}\n" REPO BRANCH AHEAD BEHIND DIRTY
+  for r in "${REPOS[@]}"; do
+    if ! has_repo "$r"; then
+      printf "%-18s ${red}MISSING${rst}  → git clone git@github.com:menfem/%s.git %s/%s\n" "$r" "$r" "$DEV" "$r"; continue
+    fi
+    local p="$DEV/$r" br counts behind ahead d acol bcol dcol
+    git -C "$p" fetch -q 2>/dev/null
+    br=$(git -C "$p" rev-parse --abbrev-ref HEAD 2>/dev/null)
+    counts=$(upstream_counts "$p"); behind=${counts%% *}; ahead=${counts##* }
+    d=$(dirty_count "$p")
+    dcol="$grn"; [ "$d" -gt 0 ] 2>/dev/null && dcol="$yel"
+    acol=""; [ "$ahead" != "0" ] && acol="$yel"
+    bcol=""; [ "$behind" != "0" ] && bcol="$yel"
+    printf "%-18s %-7s ${acol}%-6s${rst} ${bcol}%-6s${rst} ${dcol}%s file(s)${rst}\n" "$r" "$br" "$ahead" "$behind" "$d"
+  done
+}
+
+do_pull() {
+  for r in "${REPOS[@]}"; do
+    has_repo "$r" || { printf "${red}✗ %s missing — skipping${rst}\n" "$r"; continue; }
+    local p="$DEV/$r"
+    if [ "$(dirty_count "$p")" -gt 0 ]; then
+      printf "${yel}⚠ %s has uncommitted changes — skipping pull (commit or 'devsync push' first)${rst}\n" "$r"; continue
+    fi
+    printf "↓ %-18s " "$r"
+    if out=$(git -C "$p" pull --ff-only -q 2>&1); then printf "${grn}ok${rst}\n"; else printf "${red}needs attention${rst}\n    %s\n" "$out"; fi
+  done
+}
+
+do_push() {
+  for r in "${REPOS[@]}"; do
+    has_repo "$r" || { printf "${red}✗ %s missing — skipping${rst}\n" "$r"; continue; }
+    local p="$DEV/$r" d counts ahead ans
+    d=$(dirty_count "$p")
+    if [ "$d" -gt 0 ]; then
+      if is_state "$r"; then
+        printf "\n${bold}%s${rst} — %s uncommitted change(s):\n" "$r" "$d"
+        git -C "$p" status --short
+        read -r -p "Checkpoint-commit these in $r? [y/N] " ans
+        if [[ "$ans" =~ ^[Yy] ]]; then
+          git -C "$p" add -A && git -C "$p" commit -q -m "checkpoint: $(date +%F) ($(hostname -s))" && printf "${grn}  committed${rst}\n"
+        else
+          printf "${dim}  left uncommitted${rst}\n"
+        fi
+      else
+        printf "${yel}⚠ %s has %s uncommitted change(s) — commit code deliberately (e.g. /ship), not a checkpoint. Skipping.${rst}\n" "$r" "$d"
+      fi
+    fi
+    git -C "$p" fetch -q 2>/dev/null
+    counts=$(upstream_counts "$p"); ahead=${counts##* }
+    if [ "$ahead" != "0" ] && [ "$ahead" != "-" ]; then
+      printf "↑ %s is %s commit(s) ahead. " "$r" "$ahead"
+      read -r -p "Push? [y/N] " ans
+      if [[ "$ans" =~ ^[Yy] ]]; then
+        if out=$(git -C "$p" push -q 2>&1); then printf "${grn}  pushed${rst}\n"; else printf "${red}  push failed: %s${rst}\n" "$out"; fi
+      else
+        printf "${dim}  skipped${rst}\n"
+      fi
+    else
+      printf "${dim}= %-18s nothing to push${rst}\n" "$r"
+    fi
+  done
+}
+
+case "${1:-status}" in
+  pull)            do_pull ;;
+  push)            do_push ;;
+  status|"")       do_status ;;
+  -h|--help|help)  echo "usage: devsync [status|pull|push]   (repos: ${REPOS[*]} under \$MF_DEV_ROOT=${DEV})" ;;
+  *)               echo "devsync: unknown command '$1'"; echo "usage: devsync [status|pull|push]"; exit 2 ;;
+esac
