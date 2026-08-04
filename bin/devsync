@@ -41,16 +41,61 @@ do_status() {
   done
 }
 
+# A fast-forward only moves git state — it does NOT touch build artifacts. Arriving
+# at a laptop that sat idle for weeks, `node_modules`, the generated Prisma client and
+# `.next` are all older than the code that just landed. The .next case is the nasty
+# one: a stale `.next/types/validator.ts` still references routes deleted upstream, so
+# `tsc --noEmit` reports dozens of phantom TS2307 errors that vanish on a clean build.
+# Rebuild only what actually changed, so a no-op pull stays instant.
+rebuild_after_pull() {
+  local p=$1 before=$2 after=$3 changed
+  [ "$before" = "$after" ] && return 0
+  changed=$(git -C "$p" diff --name-only "$before" "$after" 2>/dev/null)
+
+  if grep -qx "package-lock.json" <<<"$changed"; then
+    printf "    ${dim}lockfile changed → npm ci${rst}\n"
+    ( cd "$p" && npm ci >/dev/null 2>&1 ) \
+      && printf "    ${grn}deps reinstalled${rst}\n" \
+      || printf "    ${red}npm ci failed — run it by hand in %s${rst}\n" "$p"
+  elif grep -q "^prisma/schema.prisma$" <<<"$changed"; then
+    # npm ci already regenerates the client via postinstall; only needed on its own.
+    printf "    ${dim}schema changed → prisma generate${rst}\n"
+    ( cd "$p" && npx prisma generate >/dev/null 2>&1 ) \
+      && printf "    ${grn}prisma client regenerated${rst}\n" \
+      || printf "    ${red}prisma generate failed${rst}\n"
+  fi
+
+  if [ -d "$p/.next" ]; then
+    rm -rf "$p/.next" && printf "    ${grn}cleared stale .next${rst}\n"
+  fi
+}
+
 do_pull() {
   for r in "${REPOS[@]}"; do
     has_repo "$r" || { printf "${red}✗ %s missing — skipping${rst}\n" "$r"; continue; }
-    local p="$DEV/$r"
+    local p="$DEV/$r" before after
     if [ "$(dirty_count "$p")" -gt 0 ]; then
       printf "${yel}⚠ %s has uncommitted changes — skipping pull (commit or 'devsync push' first)${rst}\n" "$r"; continue
     fi
+    before=$(git -C "$p" rev-parse HEAD 2>/dev/null)
     printf "↓ %-18s " "$r"
-    if out=$(git -C "$p" pull --ff-only -q 2>&1); then printf "${grn}ok${rst}\n"; else printf "${red}needs attention${rst}\n    %s\n" "$out"; fi
+    if out=$(git -C "$p" pull --ff-only -q 2>&1); then
+      after=$(git -C "$p" rev-parse HEAD 2>/dev/null)
+      if [ "$before" = "$after" ]; then
+        printf "${grn}ok${rst} ${dim}(already current)${rst}\n"
+      else
+        printf "${grn}ok${rst} ${dim}(%s new commits)${rst}\n" "$(git -C "$p" rev-list --count "$before..$after" 2>/dev/null)"
+      fi
+      # `if`, not `&&` — a bare test as the loop's last command would make do_pull
+      # (and so the whole script) exit non-zero for repos without a package.json.
+      if [ -f "$p/package.json" ]; then
+        rebuild_after_pull "$p" "$before" "$after"
+      fi
+    else
+      printf "${red}needs attention${rst}\n    %s\n" "$out"
+    fi
   done
+  return 0
 }
 
 do_push() {
